@@ -60,6 +60,11 @@ class Message:
     # identificador interno (UID); se usa para encadenar respuestas.
     internet_message_id: str | None = None
     references: str | None = None
+    in_reply_to: str | None = None
+    # ``{"spf", "dkim", "dmarc"}`` según nuestro servidor de entrada; ``None``
+    # si la cuenta no define ``authserv_id``.
+    autenticacion: dict[str, str | None] | None = None
+    auto_submitted: bool = False
     sender: Recipient | None = None
     recipients: list[Recipient] = field(default_factory=list)
     cc: list[Recipient] = field(default_factory=list)
@@ -78,6 +83,10 @@ class Message:
             "folder_id": self.folder_id,
             "subject": self.subject,
             "internet_message_id": self.internet_message_id,
+            "references": self.references,
+            "in_reply_to": self.in_reply_to,
+            "autenticacion": self.autenticacion,
+            "auto_submitted": self.auto_submitted,
             "sender": self.sender.to_dict() if self.sender else None,
             "recipients": [r.to_dict() for r in self.recipients],
             "cc": [r.to_dict() for r in self.cc],
@@ -165,6 +174,8 @@ class SendResult:
     sent_folder_id: str | None = None
     sent_message_id: str | None = None
     warning: str | None = None
+    # Header ``Message-ID`` con el que salió (``sent_message_id`` es el UID).
+    internet_message_id: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -173,6 +184,7 @@ class SendResult:
             "sent_folder_id": self.sent_folder_id,
             "sent_message_id": self.sent_message_id,
             "warning": self.warning,
+            "internet_message_id": self.internet_message_id,
         }
 
 

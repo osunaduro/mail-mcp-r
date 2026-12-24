@@ -136,7 +136,13 @@ def register_tools(mcp: FastMCP, *, scope_guard: Callable[[str], Callable] | Non
     @mcp.tool
     @scoped(READ_SCOPE)
     def get_message(alias: str, folder_id: str, message_id: str) -> dict[str, Any]:
-        """Lee el contenido completo de un mensaje."""
+        """Lee el contenido completo de un mensaje.
+
+        Incluye `internet_message_id`, `references`, `in_reply_to`,
+        `auto_submitted` (respuesta o envío automático) y `autenticacion`
+        ({spf, dkim, dmarc} según el servidor de entrada de la casilla, o null
+        si la cuenta no define `authserv_id`).
+        """
         try:
             return _ok(_get_service().get_message(alias, folder_id, message_id))
         except MailCoreError as exc:
@@ -218,6 +224,8 @@ def register_tools(mcp: FastMCP, *, scope_guard: Callable[[str], Callable] | Non
         attachments: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """ENVÍA un mensaje de correo de inmediato y guarda una copia en Enviados.
+
+        El resultado trae en `internet_message_id` el Message-ID con el que salió.
 
         Si el usuario pide dejarlo en borrador, NO usar esta herramienta: usar
         save_draft.

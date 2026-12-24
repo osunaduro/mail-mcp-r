@@ -41,6 +41,7 @@ from mail_core.errors import (
     MessageNotFoundError,
     SendError,
 )
+from mail_core.providers.auth_headers import is_auto_submitted, parse_authentication
 from mail_core.providers.base import Provider
 from mail_core.providers.registry import register
 
@@ -233,13 +234,25 @@ class ImapSmtpProvider(Provider):
         if result != "OK":
             raise FolderNotFoundError("No existe la carpeta solicitada.")
 
+    def _authserv_id(self) -> str | None:
+        value = self._config.options.get("authserv_id")
+        return value if isinstance(value, str) else None
+
+    def _make_message_id(self) -> str:
+        """``Message-ID`` con el dominio de la casilla (no el del contenedor)."""
+        address = self._config.email or str(self._config.options.get("username") or "")
+        domain = address.rpartition("@")[2].strip() if "@" in address else ""
+        return make_msgid(domain=domain or None)
+
     @staticmethod
     def _attachment_id(part) -> str:
         raw = part.get("Message-ID") or part.get_filename() or "attachment"
         return md5(_b(str(raw))).hexdigest()
 
     @classmethod
-    def _parse_message(cls, raw: bytes, folder_id: str, uid: str) -> Message:
+    def _parse_message(
+        cls, raw: bytes, folder_id: str, uid: str, authserv_id: str | None = None
+    ) -> Message:
         msg = message_from_bytes(raw, policy=policy.default)
 
         attachments: list[Attachment] = []
@@ -273,6 +286,9 @@ class ImapSmtpProvider(Provider):
             subject=_decode_mime(msg.get("Subject")) or "",
             internet_message_id=(msg.get("Message-ID") or "").strip() or None,
             references=(msg.get("References") or "").strip() or None,
+            in_reply_to=(msg.get("In-Reply-To") or "").strip() or None,
+            autenticacion=parse_authentication(msg, authserv_id),
+            auto_submitted=is_auto_submitted(msg),
             sender=sender[0] if sender else None,
             recipients=_parse_addresses(msg.get("To")),
             cc=_parse_addresses(msg.get("Cc")),
@@ -315,7 +331,7 @@ class ImapSmtpProvider(Provider):
         if result != "OK" or not data or not isinstance(data[0], tuple):
             raise MessageNotFoundError("No se encontró el mensaje solicitado.")
         raw = data[0][1]
-        return self._parse_message(raw, folder_id, uid)
+        return self._parse_message(raw, folder_id, uid, self._authserv_id())
 
     # ------------------------------------------------------------------
     # Carpetas
@@ -437,7 +453,10 @@ class ImapSmtpProvider(Provider):
             selected = uids[max(0, len(uids) - offset - limit) : len(uids) - offset]
             selected = list(reversed(selected))
             fetched = self._fetch_uid_bundle(imap, folder_id, selected)
-            messages = [self._parse_message(raw, folder_id, uid) for uid, raw in fetched]
+            authserv_id = self._authserv_id()
+            messages = [
+                self._parse_message(raw, folder_id, uid, authserv_id) for uid, raw in fetched
+            ]
             return messages
 
         return self._with_imap(_run)
@@ -461,7 +480,10 @@ class ImapSmtpProvider(Provider):
                 return []
             uids = data[0].split()[:limit]
             fetched = self._fetch_uid_bundle(imap, folder_id, uids)
-            return [self._parse_message(raw, folder_id, uid) for uid, raw in fetched]
+            authserv_id = self._authserv_id()
+            return [
+                self._parse_message(raw, folder_id, uid, authserv_id) for uid, raw in fetched
+            ]
 
         return self._with_imap(_run)
 
@@ -536,7 +558,7 @@ class ImapSmtpProvider(Provider):
             )
         msg["Subject"] = draft.subject
         msg["Date"] = formatdate(localtime=True)
-        msg["Message-ID"] = make_msgid()
+        msg["Message-ID"] = self._make_message_id()
 
         if draft.body_text:
             msg.set_content(draft.body_text)
@@ -594,14 +616,18 @@ class ImapSmtpProvider(Provider):
         hizo y no se informa como error, solo como ``warning``.
         """
         self._send(msg, to_addrs=to_addrs)
+        internet_message_id = str(msg["Message-ID"])
         if not self._should_save_sent():
-            return SendResult(sent=True, saved_to_sent=False)
+            return SendResult(
+                sent=True, saved_to_sent=False, internet_message_id=internet_message_id
+            )
 
         def _run(imap: imaplib.IMAP4) -> SendResult:
             folder = self._special_folder(imap, "sent")
             uid = self._append(imap, folder, msg, "(\\Seen)")
             return SendResult(
-                sent=True, saved_to_sent=True, sent_folder_id=folder, sent_message_id=uid
+                sent=True, saved_to_sent=True, sent_folder_id=folder, sent_message_id=uid,
+                internet_message_id=internet_message_id,
             )
 
         try:
@@ -610,6 +636,7 @@ class ImapSmtpProvider(Provider):
             return SendResult(
                 sent=True,
                 saved_to_sent=False,
+                internet_message_id=internet_message_id,
                 warning="El mensaje se envió, pero no se pudo guardar la copia en Enviados.",
             )
 
@@ -661,7 +688,7 @@ class ImapSmtpProvider(Provider):
         subject = original.subject or ""
         msg["Subject"] = subject if subject.lower().startswith("re:") else f"Re: {subject}"
         msg["Date"] = formatdate(localtime=True)
-        msg["Message-ID"] = make_msgid()
+        msg["Message-ID"] = self._make_message_id()
         if original.internet_message_id:
             msg["In-Reply-To"] = original.internet_message_id
             references = " ".join(
@@ -710,7 +737,7 @@ class ImapSmtpProvider(Provider):
         msg["To"] = ", ".join(r.email for r in recipients)
         msg["Subject"] = f"Fwd: {original.subject}"
         msg["Date"] = formatdate(localtime=True)
-        msg["Message-ID"] = make_msgid()
+        msg["Message-ID"] = self._make_message_id()
         if original.internet_message_id:
             msg["References"] = original.internet_message_id
         text = body_text
@@ -743,7 +770,12 @@ class ImapSmtpProvider(Provider):
         to_addrs = [r.email for r in recipients]
         msg = _apply_resent_headers(raw, username, to_addrs)
         self._send(msg, to_addrs=to_addrs)
-        return SendResult(sent=True, saved_to_sent=False)
+        # Un reenvío tal cual conserva el Message-ID del original.
+        return SendResult(
+            sent=True,
+            saved_to_sent=False,
+            internet_message_id=str(msg.get("Message-ID") or "").strip() or None,
+        )
 
     def save_draft(self, draft: Draft) -> SavedDraft:
         """Guarda el borrador en la carpeta de borradores. NO lo envía."""
