@@ -28,6 +28,8 @@ El núcleo (`mail_core`) es una **biblioteca Python pura**, sin ninguna dependen
 
 Notas sobre algunas herramientas menos obvias:
 
+- **Encabezados para automatizaciones:** cada mensaje trae `internet_message_id`, `references`, `in_reply_to`, `auto_submitted` (`Auto-Submitted` distinto de `no`, `Precedence: bulk|junk|list|auto_reply`, `X-Autoreply`/`X-Autorespond`) y `autenticacion` (`{spf, dkim, dmarc}` con `pass|fail|softfail|neutral|none|null`). `autenticacion` se lee solo del primer `Authentication-Results` cuyo authserv-id coincide con `options.authserv_id` de la cuenta (admite `*`, que no cruza puntos); sin esa opción es `null`. Para verificar al remitente usar `dmarc`: un `dkim`/`spf` en `pass` puede ser de un dominio distinto al del `From`. Los envíos devuelven en `internet_message_id` el `Message-ID` con el que salieron.
+- **Leer no marca como leído:** listar, buscar, ver un mensaje o bajar un adjunto abren la carpeta en solo lectura y no cambian flags; `read` y `flagged` reflejan `\\Seen` y `\\Flagged`. Para marcar a mano está `mark_read`.
 - `list_messages` no trae el cuerpo del mensaje (para no traer contenido pesado en listados); usar `get_message` para leerlo completo.
 - `download_attachment` devuelve el contenido del adjunto codificado en base64.
 - `reply_message`/`forward_message` operan sobre un mensaje existente (`folder_id` + `message_id`), no requieren reconstruir destinatarios ni asunto a mano.

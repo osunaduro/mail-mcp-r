@@ -60,15 +60,19 @@ class FakeIMAP4:
         self.selected: str | None = None
         self._pending_delete: set[int] = set()
         self.appended: list[tuple[str, str, bytes]] = []
+        self.flags: dict[tuple[str, int], set[str]] = {}
+        self.readonly = False
+        self.flags_after_literal = False
 
     def logout(self):
         return "BYE", [b"logout"]
 
-    def select(self, mailbox):
+    def select(self, mailbox, readonly=False):
         name = _decode(mailbox)
         if name not in self.folders:
             return "NO", [b"no such mailbox"]
         self.selected = name
+        self.readonly = readonly
         self._pending_delete = set()
         return "OK", [str(len(self.folders[name])).encode()]
 
@@ -121,17 +125,24 @@ class FakeIMAP4:
             return self._copy(*args)
         raise NotImplementedError(command)
 
-    def _fetch(self, uid_spec, _query):
+    def _fetch(self, uid_spec, query):
         mailbox = self.folders[self.selected]
-        uids = [int(u) for u in _decode(uid_spec).split(",")]
-        chunks = [
-            (f"{uid} (UID {uid} RFC822".encode(), mailbox[uid])
-            for uid in uids
-            if uid in mailbox
-        ]
-        chunks = list(chunks)
+        chunks: list = []
+        for uid in (int(u) for u in _decode(uid_spec).split(",")):
+            if uid not in mailbox:
+                continue
+            flags = self.flags.setdefault((self.selected, uid), set())
+            # Como un servidor real: RFC822 y BODY[] marcan como leído.
+            if "PEEK" not in query and not self.readonly:
+                flags.add("\\Seen")
+            listed = f"FLAGS ({' '.join(sorted(flags))})"
+            if self.flags_after_literal:
+                chunks += [(f"{uid} (BODY[] {{n}}".encode(), mailbox[uid]),
+                           f" UID {uid} {listed})".encode()]
+            else:
+                chunks += [(f"{uid} (UID {uid} {listed} BODY[] {{n}}".encode(), mailbox[uid]), b")"]
         if not chunks:
-            return "NO", [None]
+            return "OK", [None]
         return "OK", chunks
 
     def _search(self, _charset, *_criteria):
@@ -143,6 +154,12 @@ class FakeIMAP4:
 
     def _store(self, uid_spec, flags_cmd, flags):
         uid = int(_decode(uid_spec))
+        assert not self.readonly, "STORE sobre una carpeta abierta en solo lectura"
+        current = self.flags.setdefault((self.selected, uid), set())
+        if flags_cmd == "+FLAGS":
+            current.add(_decode(flags))
+        else:
+            current.discard(_decode(flags))
         if flags_cmd == "+FLAGS" and "\\Deleted" in _decode(flags):
             self._pending_delete.add(uid)
         return "OK", [b""]
@@ -412,3 +429,40 @@ def test_nombres_de_carpeta_con_espacios_se_entrecomillan():
     assert imap_smtp._mb("INBOX") == b"INBOX"
     assert imap_smtp._mb("Sent Items") == b'"Sent Items"'
     assert imap_smtp._mb('a"b') == b'"a\\"b"'
+
+
+@pytest.mark.parametrize("after_literal", [False, True])
+def test_leer_no_marca_como_leido(provider, fake_imap, after_literal):
+    fake_imap.flags_after_literal = after_literal
+    fake_imap.folders["INBOX"][1] = _build_raw_message(
+        "Sin leer", attachments=[("doc.pdf", b"PDF", "application/pdf")]
+    )
+
+    listed = provider.list_messages("INBOX")
+    found = provider.search_messages("INBOX", "Sin")
+    detail = provider.get_message("INBOX", "1")
+    [attachment] = provider.list_attachments("INBOX", "1")
+    provider.download_attachment("INBOX", "1", attachment.attachment_id)
+
+    assert fake_imap.flags[("INBOX", 1)] == set()
+    assert [m.read for m in [*listed, *found, detail]] == [False, False, False]
+
+
+@pytest.mark.parametrize("after_literal", [False, True])
+def test_read_y_flagged_salen_de_los_flags(provider, fake_imap, after_literal):
+    fake_imap.flags_after_literal = after_literal
+    fake_imap.folders["INBOX"][1] = _build_raw_message("Uno")
+
+    provider.mark_read("INBOX", "1", True)
+    provider.mark_flagged("INBOX", "1", True)
+    [listed] = provider.list_messages("INBOX")
+    detail = provider.get_message("INBOX", "1")
+    assert (listed.read, listed.flagged, detail.read, detail.flagged) == (True, True, True, True)
+
+    provider.mark_read("INBOX", "1", False)
+    assert provider.get_message("INBOX", "1").read is False
+
+
+def test_mensaje_inexistente_lanza_not_found(provider):
+    with pytest.raises(MessageNotFoundError):
+        provider.get_message("INBOX", "99")
