@@ -52,6 +52,10 @@ IMAP_TIMEOUT = 30
 _UID_FETCH_RESPONSE_RE = re.compile(rb"UID (\d+)")
 _LIST_LINE_RE = re.compile(r'^\((?P<flags>[^)]*)\)\s+(?:"(?P<delim>(?:[^"\\]|\\.)*)"|NIL)\s+(?P<name>.+)$')
 _APPENDUID_RE = re.compile(rb"APPENDUID \d+ (\d+)")
+_FLAGS_RE = re.compile(rb"FLAGS \(([^)]*)\)")
+# Leer no puede cambiar el estado del correo: ``RFC822`` pone ``\Seen``,
+# ``BODY.PEEK[]`` no. Además la carpeta se abre en solo lectura (EXAMINE).
+_PEEK_QUERY = "(UID FLAGS BODY.PEEK[])"
 
 # Carpetas especiales: atributo SPECIAL-USE (RFC 6154) y, si el servidor no
 # lo anuncia, nombres habituales. ``drafts_folder``/``sent_folder`` en las
@@ -184,6 +188,27 @@ def _s(value: bytes | str) -> str:
     return value
 
 
+def _fetch_items(data) -> list[tuple[bytes, bytes]]:
+    """Empareja cada literal de un FETCH con sus atributos (UID, FLAGS).
+
+    El servidor puede mandarlos antes del literal o después, en cuyo caso
+    imaplib los entrega como un elemento ``bytes`` aparte.
+    """
+    items: list[tuple[bytes, bytes]] = []
+    for chunk in data or []:
+        if isinstance(chunk, tuple):
+            prefix = chunk[0] if isinstance(chunk[0], bytes) else _b(chunk[0])
+            items.append((prefix, chunk[1]))
+        elif isinstance(chunk, bytes) and items:
+            items[-1] = (items[-1][0] + b" " + chunk, items[-1][1])
+    return items
+
+
+def _flags_of(attributes: bytes) -> str:
+    match = _FLAGS_RE.search(attributes)
+    return _s(match.group(1)).lower() if match else ""
+
+
 def _apply_resent_headers(raw: bytes, from_addr: str, to_addrs: list[str]) -> EmailMessage:
     """Parse a raw RFC822 message and prepend ``Resent-*`` headers.
 
@@ -229,8 +254,8 @@ class ImapSmtpProvider(Provider):
             except Exception:
                 pass
 
-    def _select(self, imap: imaplib.IMAP4, folder_id: str) -> None:
-        result, _ = imap.select(_mb(folder_id))
+    def _select(self, imap: imaplib.IMAP4, folder_id: str, readonly: bool = False) -> None:
+        result, _ = imap.select(_mb(folder_id), readonly=readonly)
         if result != "OK":
             raise FolderNotFoundError("No existe la carpeta solicitada.")
 
@@ -251,7 +276,12 @@ class ImapSmtpProvider(Provider):
 
     @classmethod
     def _parse_message(
-        cls, raw: bytes, folder_id: str, uid: str, authserv_id: str | None = None
+        cls,
+        raw: bytes,
+        folder_id: str,
+        uid: str,
+        authserv_id: str | None = None,
+        flags: str = "",
     ) -> Message:
         msg = message_from_bytes(raw, policy=policy.default)
 
@@ -296,7 +326,8 @@ class ImapSmtpProvider(Provider):
             body_text=body_text,
             body_html=body_html,
             date=_parse_date_header(msg.get("Date")),
-            read="\\Seen" in msg.get("Flags", "") or False,
+            read="\\seen" in flags.split(),
+            flagged="\\flagged" in flags.split(),
             has_attachments=bool(attachments),
             attachments=attachments,
         )
@@ -304,34 +335,38 @@ class ImapSmtpProvider(Provider):
     @classmethod
     def _fetch_uid_bundle(
         cls, imap: imaplib.IMAP4, folder_id: str, uids: list[bytes]
-    ) -> list[tuple[str, bytes]]:
-        """Obtiene (UID, RFC822) para cada UID, en el orden dado."""
+    ) -> list[tuple[str, bytes, str]]:
+        """Obtiene (UID, RFC822, flags) para cada UID, en el orden dado."""
         if not uids:
             return []
         spec = ",".join(_s(u) for u in uids)
-        result, data = imap.uid("FETCH", spec, "(UID RFC822)")
+        result, data = imap.uid("FETCH", spec, _PEEK_QUERY)
         if result != "OK":
             raise ConnectionError("No se pudieron leer los mensajes.")
-        parsed: dict[str, bytes] = {}
-        for chunk in data:
-            if not isinstance(chunk, tuple):
-                continue
-            response = chunk[0]
-            raw = chunk[1]
-            match = _UID_FETCH_RESPONSE_RE.search(response if isinstance(response, bytes) else _b(response))
+        parsed: dict[str, tuple[bytes, str]] = {}
+        for attributes, raw in _fetch_items(data):
+            match = _UID_FETCH_RESPONSE_RE.search(attributes)
             if not match:
                 continue
-            parsed[match.group(1).decode("ascii")] = raw
+            parsed[match.group(1).decode("ascii")] = (raw, _flags_of(attributes))
         ordered_uids = [_s(u) for u in uids]
-        return [(uid, parsed[uid]) for uid in ordered_uids if uid in parsed]
+        return [(uid, *parsed[uid]) for uid in ordered_uids if uid in parsed]
+
+    def _fetch_one(
+        self, imap: imaplib.IMAP4, folder_id: str, uid: str
+    ) -> tuple[bytes, str]:
+        """(RFC822, flags) de un mensaje, sin modificar la carpeta."""
+        self._select(imap, folder_id, readonly=True)
+        result, data = imap.uid("FETCH", _b(uid), _PEEK_QUERY)
+        items = _fetch_items(data) if result == "OK" else []
+        if not items:
+            raise MessageNotFoundError("No se encontró el mensaje solicitado.")
+        attributes, raw = items[0]
+        return raw, _flags_of(attributes)
 
     def _read_message(self, imap: imaplib.IMAP4, folder_id: str, uid: str) -> Message:
-        self._select(imap, folder_id)
-        result, data = imap.uid("FETCH", _b(uid), "(UID RFC822)")
-        if result != "OK" or not data or not isinstance(data[0], tuple):
-            raise MessageNotFoundError("No se encontró el mensaje solicitado.")
-        raw = data[0][1]
-        return self._parse_message(raw, folder_id, uid, self._authserv_id())
+        raw, flags = self._fetch_one(imap, folder_id, uid)
+        return self._parse_message(raw, folder_id, uid, self._authserv_id(), flags)
 
     # ------------------------------------------------------------------
     # Carpetas
@@ -445,7 +480,7 @@ class ImapSmtpProvider(Provider):
         self, folder_id: str, limit: int = 50, offset: int = 0
     ) -> list[Message]:
         def _run(imap: imaplib.IMAP4) -> list[Message]:
-            self._select(imap, folder_id)
+            self._select(imap, folder_id, readonly=True)
             result, data = imap.uid("SEARCH", None, "ALL")
             if result != "OK" or not data or not data[0]:
                 return []
@@ -455,7 +490,8 @@ class ImapSmtpProvider(Provider):
             fetched = self._fetch_uid_bundle(imap, folder_id, selected)
             authserv_id = self._authserv_id()
             messages = [
-                self._parse_message(raw, folder_id, uid, authserv_id) for uid, raw in fetched
+                self._parse_message(raw, folder_id, uid, authserv_id, flags)
+                for uid, raw, flags in fetched
             ]
             return messages
 
@@ -471,7 +507,7 @@ class ImapSmtpProvider(Provider):
         self, folder_id: str, query: str, limit: int = 50
     ) -> list[Message]:
         def _run(imap: imaplib.IMAP4) -> list[Message]:
-            self._select(imap, folder_id)
+            self._select(imap, folder_id, readonly=True)
             if query.strip():
                 result, data = imap.uid("SEARCH", None, "SUBJECT", _b(query))
             else:
@@ -482,7 +518,8 @@ class ImapSmtpProvider(Provider):
             fetched = self._fetch_uid_bundle(imap, folder_id, uids)
             authserv_id = self._authserv_id()
             return [
-                self._parse_message(raw, folder_id, uid, authserv_id) for uid, raw in fetched
+                self._parse_message(raw, folder_id, uid, authserv_id, flags)
+                for uid, raw, flags in fetched
             ]
 
         return self._with_imap(_run)
@@ -759,11 +796,7 @@ class ImapSmtpProvider(Provider):
         Por eso no guarda copia en Enviados.
         """
         def _fetch_raw(imap: imaplib.IMAP4) -> bytes:
-            self._select(imap, folder_id)
-            result, data = imap.uid("FETCH", _b(message_id), "(RFC822)")
-            if result != "OK" or not data or not isinstance(data[0], tuple):
-                raise MessageNotFoundError("No se encontró el mensaje solicitado.")
-            return data[0][1]
+            return self._fetch_one(imap, folder_id, message_id)[0]
 
         raw = self._with_imap(_fetch_raw)
         username = _option_str(self._config, "username")
@@ -802,11 +835,7 @@ class ImapSmtpProvider(Provider):
         self, folder_id: str, message_id: str, attachment: Attachment
     ) -> Attachment:
         def _run(imap: imaplib.IMAP4) -> Attachment:
-            self._select(imap, folder_id)
-            result, data = imap.uid("FETCH", _b(message_id), "(RFC822)")
-            if result != "OK" or not data or not isinstance(data[0], tuple):
-                raise MessageNotFoundError("No se encontró el mensaje solicitado.")
-            raw = data[0][1]
+            raw = self._fetch_one(imap, folder_id, message_id)[0]
             msg = message_from_bytes(raw, policy=policy.default)
             for part in msg.walk():
                 if part.get_content_maintype() == "multipart":
