@@ -64,16 +64,6 @@ def _authserv_pattern(authserv_id: str) -> re.Pattern[str]:
     return re.compile("[a-z0-9-]*".join(re.escape(part) for part in parts))
 
 
-def _authserv_pattern(authserv_id: str) -> re.Pattern[str]:
-    """``*`` vale por parte de una etiqueta: nunca cruza un punto.
-
-    Hace falta porque Hostinger firma con el nombre del servidor que recibió
-    cada mensaje (``de-fra-smtpin4.hostinger.io``, ``fr-int-smtpin39...``).
-    """
-    parts = authserv_id.strip().lower().split("*")
-    return re.compile("[a-z0-9-]*".join(re.escape(part) for part in parts))
-
-
 def parse_authentication(
     msg: EmailHeaders, authserv_id: str | None
 ) -> dict[str, str | None] | None:
