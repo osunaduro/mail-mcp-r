@@ -3,6 +3,7 @@
 
 # Real account credentials (accounts.example.yaml stays tracked)
 home/config/accounts.yaml
+home/config/accounts.yaml.bak*
 
 # OAuth client secrets (never versioned, unlike the redacted setup doc)
 **/oidc-credentials.local.md
