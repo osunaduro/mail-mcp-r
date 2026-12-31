@@ -179,8 +179,27 @@ def _mb(name: str) -> bytes:
     if name.startswith('"') and name.endswith('"') and len(name) >= 2:
         return _b(name)
     if re.search(r'[\s"\\(){}%*\]]', name) or not name:
-        return _b('"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"')
+        return _quoted(name)
     return _b(name)
+
+
+def _quoted(value: str) -> bytes:
+    """``value`` como *quoted string* de IMAP."""
+    return _b('"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"')
+
+
+def _search_subject(imap: imaplib.IMAP4, query: str):
+    """``UID SEARCH`` por asunto, con espacios, comillas o acentos.
+
+    Los caracteres de control (un salto de línea cortaría el comando) pasan a
+    espacio. Lo que no es ASCII no puede ir entre comillas: viaja como literal
+    declarado en UTF-8, que imaplib agrega al final del comando.
+    """
+    query = re.sub(r"[\x00-\x1f\x7f]+", " ", query)
+    if query.isascii():
+        return imap.uid("SEARCH", None, "SUBJECT", _quoted(query))
+    imap.literal = _b(query)
+    return imap.uid("SEARCH", "CHARSET", "UTF-8", "SUBJECT")
 
 
 def _s(value: bytes | str) -> str:
@@ -545,12 +564,15 @@ class ImapSmtpProvider(Provider):
         def _run(imap: imaplib.IMAP4) -> list[Message]:
             self._select(imap, folder_id, readonly=True)
             if query.strip():
-                result, data = imap.uid("SEARCH", None, "SUBJECT", _b(query))
+                result, data = _search_subject(imap, query)
             else:
                 result, data = imap.uid("SEARCH", None, "ALL")
-            if result != "OK" or not data or not data[0]:
+            if result != "OK":
+                raise ConnectionError("El servidor de correo rechazó la búsqueda.")
+            if not data or not data[0]:
                 return []
-            uids = data[0].split()[:limit]
+            # El servidor lista los UIDs de más viejo a más nuevo.
+            uids = data[0].split()[::-1][: max(0, limit)]
             fetched = self._fetch_uid_bundle(imap, folder_id, uids)
             authserv_id = self._authserv_id()
             return [
