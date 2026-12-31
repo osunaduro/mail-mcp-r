@@ -9,8 +9,8 @@ El núcleo (`mail_core`) es una **biblioteca Python pura**, sin ninguna dependen
 
 ## Características
 
-- 22 herramientas MCP para cuentas, carpetas, mensajes, envío y adjuntos.
-- Además del MCP, una **API REST plana** (`/api/v1/...`) con las mismas 22 operaciones, para automatizaciones del ecosistema que no hablan MCP (ver [API REST](#api-rest)).
+- 23 herramientas MCP para cuentas, carpetas, mensajes, envío y adjuntos.
+- Además del MCP, una **API REST plana** (`/api/v1/...`) con las mismas operaciones (salvo `save_attachment`, que es solo MCP), para automatizaciones del ecosistema que no hablan MCP (ver [API REST](#api-rest)).
 - Múltiples cuentas de correo simultáneas, cada una identificada por un alias (nunca por su dirección de correo ni sus credenciales).
 - Autenticación configurable en dos modos: `api-key` y `oidc`.
 - Scopes `mail:read`, `mail:write` y `mail:delete` que controlan las herramientas en modo OIDC.
@@ -24,15 +24,20 @@ El núcleo (`mail_core`) es una **biblioteca Python pura**, sin ninguna dependen
 | Carpetas | `list_folders`, `create_folder`, `rename_folder`, `delete_folder` |
 | Mensajes | `list_messages`, `get_message`, `search_messages`, `move_message`, `copy_message`, `delete_message`, `mark_read`, `mark_flagged` |
 | Envío | `send_message`, `reply_message`, `forward_message`, `forward_message_raw`, `save_draft`, `save_reply_draft` |
-| Adjuntos | `list_attachments`, `download_attachment` |
+| Adjuntos | `list_attachments`, `save_attachment`, `download_attachment` |
 
 Notas sobre algunas herramientas menos obvias:
 
 - **Encabezados para automatizaciones:** cada mensaje trae `internet_message_id`, `references`, `in_reply_to`, `auto_submitted` (`Auto-Submitted` distinto de `no`, `Precedence: bulk|junk|list|auto_reply`, `X-Autoreply`/`X-Autorespond`) y `autenticacion` (`{spf, dkim, dmarc}` con `pass|fail|softfail|neutral|none|null`). `autenticacion` se lee solo del primer `Authentication-Results` cuyo authserv-id coincide con `options.authserv_id` de la cuenta (admite `*`, que no cruza puntos); sin esa opción es `null`. Para verificar al remitente usar `dmarc`: un `dkim`/`spf` en `pass` puede ser de un dominio distinto al del `From`. Los envíos devuelven en `internet_message_id` el `Message-ID` con el que salieron.
 - **Leer no marca como leído:** listar, buscar, ver un mensaje o bajar un adjunto abren la carpeta en solo lectura y no cambian flags; `read` y `flagged` reflejan `\\Seen` y `\\Flagged`. Para marcar a mano está `mark_read`.
 - `list_messages` no trae el cuerpo del mensaje (para no traer contenido pesado en listados); usar `get_message` para leerlo completo.
+- **Archivos por la bandeja de entrada:** `MAIL_BANDEJA_DIR` es la única carpeta de archivos que ve el servidor (`bandeja-de-entrada/`, compartida con los otros conectores). Así los archivos no pasan en base64 por el chat:
+  - *Bajar:* `save_attachment` guarda el adjunto ahí y devuelve su `ruta`. No pisa archivos (`x.pdf` → `x (2).pdf`).
+  - *Adjuntar:* `attachments: [{"ruta": "bandeja-de-entrada/x.pdf"}]` en `send_message`, `reply_message`, `forward_message`, `save_draft` y `save_reply_draft`. Hasta 18 MB por mensaje. El archivo queda en la bandeja después de enviarlo.
+  - Se rechaza cualquier ruta que salga de la bandeja (`..`, absolutas, enlaces simbólicos). La API REST no acepta `ruta`.
 - `download_attachment` devuelve el contenido del adjunto codificado en base64.
 - `reply_message`/`forward_message` operan sobre un mensaje existente (`folder_id` + `message_id`), no requieren reconstruir destinatarios ni asunto a mano.
+- `forward_message` lleva los adjuntos del original salvo `include_attachments: false`, y se le pueden sumar otros. (En la API REST el default es `false`.)
 - `forward_message` reconstruye el mensaje desde cero (nuevo cuerpo, nuevos headers) — pensado para reenvío conversacional con comentario propio. `forward_message_raw` en cambio reenvía los bytes RFC822 **originales** sin tocarlos, con headers `Resent-*` (RFC 5322 §3.6.6) agregados: conserva adjuntos, HTML y headers intactos — pensado para archivar/auditar un correo tal cual (ej. reenviarlo a una cuenta de log antes de borrarlo).
 - **Enviar vs. borrador:** `send_message`, `reply_message` y `forward_message` envían de inmediato. `save_draft` (mensaje nuevo) y `save_reply_draft` (respuesta a un mensaje existente, con destinatarios, `Re:` y encadenamiento armados solos) **no envían nada**: guardan el mensaje vía IMAP `APPEND` en la carpeta de Borradores para que una persona lo revise y lo envíe desde su cliente de correo. Devuelven `{folder_id, message_id, sent: false}`.
 - **Copia en Enviados:** SMTP solo entrega el mensaje; la copia en Enviados la guarda el servidor MCP vía IMAP después de cada `send_message`/`reply_message`/`forward_message`. El resultado indica `saved_to_sent` y `sent_folder_id`; si guardar la copia falla, el envío igual se informa como hecho, con un `warning`. En Gmail y Office 365/Outlook no se guarda (el propio servidor ya la guarda y se duplicaría), salvo `save_sent: true`. `forward_message_raw` no guarda copia (es un reenvío de auditoría).
@@ -76,9 +81,9 @@ propio, independiente de `MEKA_API_KEY`/OIDC del MCP (ver
 | | `POST` | `/accounts/{alias}/folders/{folder_id}/messages/{message_id}/read` | `{read: bool = true}` |
 | | `POST` | `/accounts/{alias}/folders/{folder_id}/messages/{message_id}/flag` | `{flagged: bool = true}` |
 | Envío | `POST` | `/accounts/{alias}/messages/send` | `{to, subject, body_text, body_html, cc, bcc, attachments}` |
-| | `POST` | `/accounts/{alias}/folders/{folder_id}/messages/{message_id}/reply` | `{body_text, reply_all, include_original}` |
-| | `POST` | `/accounts/{alias}/folders/{folder_id}/messages/{message_id}/reply-draft` | `{body_text, reply_all, include_original}` |
-| | `POST` | `/accounts/{alias}/folders/{folder_id}/messages/{message_id}/forward` | `{recipients, body_text}` |
+| | `POST` | `/accounts/{alias}/folders/{folder_id}/messages/{message_id}/reply` | `{body_text, reply_all, include_original, attachments}` |
+| | `POST` | `/accounts/{alias}/folders/{folder_id}/messages/{message_id}/reply-draft` | `{body_text, reply_all, include_original, attachments}` |
+| | `POST` | `/accounts/{alias}/folders/{folder_id}/messages/{message_id}/forward` | `{recipients, body_text, include_attachments: bool = false, attachments}` |
 | | `POST` | `/accounts/{alias}/folders/{folder_id}/messages/{message_id}/forward-raw` | `{recipients}` |
 | | `POST` | `/accounts/{alias}/drafts` | `{recipients, subject, body_text, body_html, cc, bcc, attachments}` |
 | Adjuntos | `GET` | `/accounts/{alias}/folders/{folder_id}/messages/{message_id}/attachments` | — |
@@ -87,7 +92,7 @@ propio, independiente de `MEKA_API_KEY`/OIDC del MCP (ver
 Diferencias deliberadas respecto al contrato MCP:
 
 - Errores como status HTTP + `{"error": "..."}` (404 cuenta/carpeta/mensaje/adjunto no encontrado, 502 fallas del proveedor de correo, 500 error de configuración o interno, 400 el resto), en vez del envelope `{"ok": ..., "result": ...}` del MCP.
-- Adjuntos en `send` y `drafts` (`attachments`): lista de `{filename, data_base64, content_type?}`. `data_base64` es base64 estándar (se decodifica con validación estricta; si es inválido responde 400 `{"error": "Bad request: ..."}`) y sirve para binarios como PDFs. `{filename, data}` con `data` como texto (UTF-8) sigue funcionando. `filename` es obligatorio; `content_type` es opcional.
+- Adjuntos en `send`, `drafts`, `reply`, `reply-draft` y `forward` (`attachments`): lista de `{filename, data_base64, content_type?}`. `data_base64` es base64 estándar (se decodifica con validación estricta; si es inválido responde 400 `{"error": "Bad request: ..."}`) y sirve para binarios como PDFs. `{filename, data}` con `data` como texto (UTF-8) sigue funcionando. `filename` es obligatorio; `content_type` es opcional.
 - `GET .../attachments/{attachment_id}` devuelve el **binario crudo** del adjunto (`Content-Type` real + `Content-Disposition: attachment`), no JSON+base64 — más idiomático para un consumidor HTTP que va a guardar el archivo directo.
 
 ## Uso local con STDIO
@@ -159,7 +164,7 @@ El servidor valida la firma del JWT contra el JWKS, `issuer`, `audience` y expir
 
 | Scope | Herramientas |
 | --- | --- |
-| `mail:read` | Cuentas, carpetas, listar/leer/buscar mensajes, listar/descargar adjuntos. |
+| `mail:read` | Cuentas, carpetas, listar/leer/buscar mensajes, listar/descargar adjuntos y guardarlos en la bandeja. |
 | `mail:write` | Crear/renombrar carpetas, mover/copiar mensajes, marcar leído/destacado, enviar, responder, reenviar, guardar borrador (nuevo o de respuesta). |
 | `mail:delete` | Eliminar carpetas y mensajes. |
 

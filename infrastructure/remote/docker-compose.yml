@@ -16,6 +16,7 @@ services:
 
     environment:
       MAIL_MCP_CONFIG: /data/config/accounts.yaml
+      MAIL_BANDEJA_DIR: /data/bandeja
       MEKA_AUTH_MODE: ${MEKA_AUTH_MODE:-oidc}
       MEKA_API_KEY: ${MEKA_API_KEY:-}
       MEKA_OIDC_ISSUER: ${MEKA_OIDC_ISSUER:-}
@@ -26,6 +27,13 @@ services:
 
     volumes:
       - ${MAIL_MCP_CONFIG_PATH:?MAIL_MCP_CONFIG_PATH must point to the host accounts.yaml}:/data/config/accounts.yaml:ro
+      # Bandeja de entrada (lectura y escritura): la única carpeta de archivos
+      # del host que ve el contenedor. No montar el resto del workspace.
+      - type: bind
+        source: ${MAIL_BANDEJA_HOST_DIR:?MAIL_BANDEJA_HOST_DIR must point to the host bandeja-de-entrada folder}
+        target: /data/bandeja
+        bind:
+          create_host_path: false
 
     networks:
       meka-network:

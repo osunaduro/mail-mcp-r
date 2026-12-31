@@ -6,6 +6,7 @@ Esta carpeta construye y ejecuta el servidor MCP de correo en Docker, en modo re
 
 - Docker Engine con Docker Compose.
 - La red Docker externa `meka-network` (la crea `meka-infra`).
+- Una carpeta `bandeja-de-entrada` en el host, para intercambiar adjuntos.
 - Un `accounts.yaml` con las cuentas administradas (ver [`home/config/accounts.example.yaml`](../home/config/accounts.example.yaml)).
 
 ## Puesta en marcha
@@ -16,12 +17,13 @@ cp .env.example .env
 docker network create meka-network   # una sola vez, si no existe
 ```
 
-Editá `.env` con la ruta al `accounts.yaml` del host y tu identidad (`id -u` / `id -g`):
+Editá `.env` con la ruta al `accounts.yaml` del host, la de la bandeja de entrada y tu identidad (`id -u` / `id -g`):
 
 ```dotenv
 MEKA_UID=1000
 MEKA_GID=1000
 MAIL_MCP_CONFIG_PATH=/srv/meka/mail-mcp/accounts.yaml
+MAIL_BANDEJA_HOST_DIR=/ruta/a/Documentos-AI/bandeja-de-entrada
 ```
 
 ### Modo de autenticación
@@ -97,4 +99,5 @@ La imagen corre Uvicorn con `--proxy-headers --forwarded-allow-ips "*"`, así qu
 | `503` en `/api/v1/...` | `MAIL_SERVICE_TOKEN` no llegó al contenedor. |
 | El proxy no resuelve el servicio | El contenedor `mail-mcp` y `meka-proxy` deben compartir `meka-network`. |
 | Redirect con esquema `http://` incorrecto | El proxy/túnel no está seteando `X-Forwarded-Proto`; ver el contrato más arriba. |
+| "No se pudo escribir en la bandeja" | `MEKA_UID`/`MEKA_GID` tienen que ser los del dueño de `MAIL_BANDEJA_HOST_DIR`. |
 | Falla la lectura de `accounts.yaml` | Verificar `MAIL_MCP_CONFIG_PATH` en `.env` y permisos de lectura del archivo en el host. |

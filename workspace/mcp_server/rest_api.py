@@ -241,6 +241,7 @@ async def reply_message(request: Request) -> JSONResponse:
             body["body_text"],
             reply_all=body.get("reply_all", False),
             include_original=body.get("include_original", True),
+            attachments=body.get("attachments"),
         )
     )
 
@@ -252,7 +253,9 @@ async def forward_message(request: Request) -> JSONResponse:
     body = await _body(request)
     return await _call(
         lambda: get_service().forward(
-            alias, folder_id, message_id, body["recipients"], body["body_text"]
+            alias, folder_id, message_id, body["recipients"], body["body_text"],
+            include_attachments=body.get("include_attachments", False),
+            attachments=body.get("attachments"),
         )
     )
 
@@ -299,6 +302,7 @@ async def save_reply_draft(request: Request) -> JSONResponse:
             body["body_text"],
             reply_all=body.get("reply_all", False),
             include_original=body.get("include_original", True),
+            attachments=body.get("attachments"),
         )
     )
 
