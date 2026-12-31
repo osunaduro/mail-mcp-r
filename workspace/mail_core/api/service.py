@@ -168,10 +168,12 @@ class MailService:
         *,
         reply_all: bool = False,
         include_original: bool = True,
+        attachments: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Envía la respuesta y guarda una copia en Enviados."""
         return self._provider_for(alias).reply(
-            folder_id, message_id, body_text, reply_all, include_original
+            folder_id, message_id, body_text, reply_all, include_original,
+            _attachment_data(attachments),
         ).to_dict()
 
     def save_reply_draft(
@@ -183,10 +185,12 @@ class MailService:
         *,
         reply_all: bool = False,
         include_original: bool = True,
+        attachments: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Arma la respuesta y la deja en Borradores. NO la envía."""
         return self._provider_for(alias).save_reply_draft(
-            folder_id, message_id, body_text, reply_all, include_original
+            folder_id, message_id, body_text, reply_all, include_original,
+            _attachment_data(attachments),
         ).to_dict()
 
     def forward(
@@ -196,10 +200,15 @@ class MailService:
         message_id: str,
         recipients: list[str],
         body_text: str,
+        *,
+        include_attachments: bool = False,
+        attachments: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
+        """Reenvía con texto propio; ``include_attachments`` suma los del original."""
         rec_list = [Recipient(email=r) for r in recipients]
         return self._provider_for(alias).forward(
-            folder_id, message_id, rec_list, body_text
+            folder_id, message_id, rec_list, body_text,
+            include_attachments, _attachment_data(attachments),
         ).to_dict()
 
     def forward_raw(
@@ -267,11 +276,20 @@ def _attachment_datum(value: dict[str, Any]) -> tuple[str, bytes, str | None]:
                 f"Adjunto '{filename}': 'data_base64' no es base64 válido"
             ) from exc
     else:
-        data = value.get("data") or b""
+        if value.get("data") is None:
+            # Nunca mandar en silencio un adjunto vacío.
+            raise ValueError(f"Adjunto '{filename}': falta 'data' o 'data_base64'")
+        data = value["data"]
         if isinstance(data, str):
             data = data.encode("utf-8")
     content_type = value.get("content_type")
     return (filename, data, content_type)
+
+
+def _attachment_data(
+    attachments: list[dict[str, Any]] | None,
+) -> list[tuple[str, bytes, str | None]]:
+    return [_attachment_datum(a) for a in attachments or []]
 
 
 def _build_draft(
@@ -290,5 +308,5 @@ def _build_draft(
         subject=subject,
         body_text=body_text,
         body_html=body_html,
-        attachments=[_attachment_datum(a) for a in attachments or []],
+        attachments=_attachment_data(attachments),
     )

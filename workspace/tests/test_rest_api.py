@@ -115,8 +115,8 @@ class FakeMailService:
         self._record("reply", alias, folder_id, message_id, body_text, **kwargs)
         return None
 
-    def forward(self, alias, folder_id, message_id, recipients, body_text):
-        self._record("forward", alias, folder_id, message_id, recipients, body_text)
+    def forward(self, alias, folder_id, message_id, recipients, body_text, **kwargs):
+        self._record("forward", alias, folder_id, message_id, recipients, body_text, **kwargs)
         return None
 
     def forward_raw(self, alias, folder_id, message_id, recipients):
@@ -405,7 +405,8 @@ def test_forward_message(client, fake):
     )
     assert r.status_code == 200
     assert fake.calls == [
-        ("forward", ("work", "INBOX", "42", ["a@example.com"], "Fwd"), {})
+        ("forward", ("work", "INBOX", "42", ["a@example.com"], "Fwd"),
+         {"include_attachments": False, "attachments": None})
     ]
 
 

@@ -18,6 +18,7 @@ from typing import Any, Callable
 from fastmcp import FastMCP
 
 from mail_core import MailCoreError
+from mcp_server import bandeja
 from mcp_server.service import get_service as _get_service
 
 READ_SCOPE = "mail:read"
@@ -32,7 +33,11 @@ INSTRUCTIONS = (
     "send_message, reply_message y forward_message ENVÍAN de inmediato (y guardan copia "
     "en Enviados). Para preparar un correo o una respuesta SIN enviarla, usar save_draft "
     "o save_reply_draft: quedan en la carpeta de Borradores para que una persona los "
-    "revise y envíe."
+    "revise y envíe. "
+    "ARCHIVOS: no pasarlos en base64. Para adjuntar, copiar el archivo a bandeja-de-entrada/ "
+    "con la herramienta de archivos y usar attachments=[{\"ruta\": \"bandeja-de-entrada/x.pdf\"}] "
+    "(vale para enviar, responder, reenviar y borradores). Para bajar un adjunto recibido al "
+    "disco, usar save_attachment: lo deja en bandeja-de-entrada/."
 )
 
 
@@ -231,7 +236,10 @@ def register_tools(mcp: FastMCP, *, scope_guard: Callable[[str], Callable] | Non
         save_draft.
 
         `to`/`cc`/`bcc`: listas de {"email": str, "name": str|null}.
-        `attachments`: listas de {"filename": str, "data": bytes|str, "data_base64": str, "content_type": str|null}.
+        `attachments`: lista de {"ruta": "bandeja-de-entrada/x.pdf", "filename": str|null}
+        (recomendado; si el archivo está en otra carpeta, copiarlo antes a la
+        bandeja). Alternativa solo para contenido muy chico:
+        {"filename": str, "data": str} o {"filename": str, "data_base64": str}.
         """
         try:
             result = _get_service().send(
@@ -242,7 +250,7 @@ def register_tools(mcp: FastMCP, *, scope_guard: Callable[[str], Callable] | Non
                 body_html=body_html,
                 cc=cc,
                 bcc=bcc,
-                attachments=attachments,
+                attachments=bandeja.cargar_adjuntos(attachments),
             )
             return _ok(result)
         except MailCoreError as exc:
@@ -257,17 +265,22 @@ def register_tools(mcp: FastMCP, *, scope_guard: Callable[[str], Callable] | Non
         body_text: str,
         reply_all: bool = False,
         include_original: bool = True,
+        attachments: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """ENVÍA de inmediato una respuesta a un mensaje existente y guarda una
         copia en Enviados.
 
         Si el usuario pide preparar/redactar la respuesta o dejarla en
         borrador, NO usar esta herramienta: usar save_reply_draft.
+
+        `attachments`: lista de {"ruta": "bandeja-de-entrada/x.pdf"}, igual que
+        en send_message.
         """
         try:
             result = _get_service().reply(
                 alias, folder_id, message_id, body_text,
                 reply_all=reply_all, include_original=include_original,
+                attachments=bandeja.cargar_adjuntos(attachments),
             )
             return _ok(result)
         except MailCoreError as exc:
@@ -282,17 +295,22 @@ def register_tools(mcp: FastMCP, *, scope_guard: Callable[[str], Callable] | Non
         body_text: str,
         reply_all: bool = False,
         include_original: bool = True,
+        attachments: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Prepara una respuesta a un mensaje existente y la guarda en la
         carpeta de Borradores SIN ENVIARLA (destinatarios, asunto "Re:" y
         encadenamiento con el original se arman solos).
 
         Devuelve la carpeta de borradores y el UID del borrador.
+
+        `attachments`: lista de {"ruta": "bandeja-de-entrada/x.pdf"}, igual que
+        en send_message.
         """
         try:
             return _ok(_get_service().save_reply_draft(
                 alias, folder_id, message_id, body_text,
                 reply_all=reply_all, include_original=include_original,
+                attachments=bandeja.cargar_adjuntos(attachments),
             ))
         except MailCoreError as exc:
             return _err(exc)
@@ -300,12 +318,28 @@ def register_tools(mcp: FastMCP, *, scope_guard: Callable[[str], Callable] | Non
     @mcp.tool
     @scoped(WRITE_SCOPE)
     def forward_message(
-        alias: str, folder_id: str, message_id: str, recipients: list[str], body_text: str
+        alias: str,
+        folder_id: str,
+        message_id: str,
+        recipients: list[str],
+        body_text: str,
+        include_attachments: bool = True,
+        attachments: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """ENVÍA de inmediato el reenvío de un mensaje a uno o más destinatarios
-        (direcciones de email) y guarda una copia en Enviados."""
+        (direcciones de email), con un texto propio, y guarda una copia en
+        Enviados.
+
+        Lleva los adjuntos del original salvo `include_attachments=False`.
+        `attachments` agrega otros: lista de {"ruta": "bandeja-de-entrada/x.pdf"},
+        igual que en send_message.
+        """
         try:
-            return _ok(_get_service().forward(alias, folder_id, message_id, recipients, body_text))
+            return _ok(_get_service().forward(
+                alias, folder_id, message_id, recipients, body_text,
+                include_attachments=include_attachments,
+                attachments=bandeja.cargar_adjuntos(attachments),
+            ))
         except MailCoreError as exc:
             return _err(exc)
 
@@ -344,7 +378,10 @@ def register_tools(mcp: FastMCP, *, scope_guard: Callable[[str], Callable] | Non
         borrador.
 
         `recipients`/`cc`/`bcc`: listas de {"email": str, "name": str|null}.
-        `attachments`: listas de {"filename": str, "data": bytes|str, "data_base64": str, "content_type": str|null}.
+        `attachments`: lista de {"ruta": "bandeja-de-entrada/x.pdf", "filename": str|null}
+        (recomendado; si el archivo está en otra carpeta, copiarlo antes a la
+        bandeja). Alternativa solo para contenido muy chico:
+        {"filename": str, "data": str} o {"filename": str, "data_base64": str}.
         """
         try:
             return _ok(_get_service().save_draft(
@@ -355,7 +392,7 @@ def register_tools(mcp: FastMCP, *, scope_guard: Callable[[str], Callable] | Non
                 body_html=body_html,
                 cc=cc,
                 bcc=bcc,
-                attachments=attachments,
+                attachments=bandeja.cargar_adjuntos(attachments),
             ))
         except MailCoreError as exc:
             return _err(exc)
@@ -376,11 +413,43 @@ def register_tools(mcp: FastMCP, *, scope_guard: Callable[[str], Callable] | Non
     @mcp.tool
     @scoped(READ_SCOPE)
     def download_attachment(alias: str, folder_id: str, message_id: str, attachment_id: str) -> dict[str, Any]:
-        """Descarga un adjunto. Devuelve su contenido en base64."""
+        """Devuelve el contenido de un adjunto en base64. Solo para archivos muy
+        chicos: para leerlo, guardarlo en el disco o reenviarlo, usar
+        save_attachment."""
         try:
             result = _get_service().download_attachment(alias, folder_id, message_id, attachment_id)
             if result.get("data") is not None:
                 result["data"] = base64.b64encode(result["data"]).decode("ascii")
             return _ok(result)
+        except MailCoreError as exc:
+            return _err(exc)
+
+    @mcp.tool
+    @scoped(READ_SCOPE)
+    def save_attachment(
+        alias: str,
+        folder_id: str,
+        message_id: str,
+        attachment_id: str,
+        filename: str | None = None,
+    ) -> dict[str, Any]:
+        """Baja un adjunto recibido al disco, en la carpeta bandeja-de-entrada/, y
+        devuelve su `ruta`.
+
+        Desde ahí se puede leer con la herramienta de archivos (texto del PDF,
+        OCR), copiarlo a otra carpeta, subirlo a una factura/ticket o adjuntarlo
+        a otro correo con `attachments`. No pisa archivos: si el nombre ya
+        existe agrega " (2)". `attachment_id` sale de list_attachments;
+        `filename` es opcional (default: el nombre original).
+        """
+        try:
+            adjunto = _get_service().download_attachment(alias, folder_id, message_id, attachment_id)
+            contenido = adjunto.get("data") or b""
+            ruta = bandeja.guardar(filename or adjunto["filename"], contenido)
+            return _ok({
+                "ruta": ruta,
+                "size": len(contenido),
+                "content_type": adjunto.get("content_type"),
+            })
         except MailCoreError as exc:
             return _err(exc)

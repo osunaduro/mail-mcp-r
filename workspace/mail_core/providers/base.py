@@ -20,6 +20,9 @@ from mail_core.domain import (
     SendResult,
 )
 
+# (nombre, contenido, content-type), igual que ``Draft.attachments``.
+AttachmentData = tuple[str, bytes, str | None]
+
 
 class Provider(ABC):
     """Operaciones funcionales de alto nivel sobre una cuenta de correo."""
@@ -79,6 +82,7 @@ class Provider(ABC):
         body_text: str,
         reply_all: bool = False,
         include_original: bool = True,
+        attachments: list[AttachmentData] | None = None,
     ) -> SendResult: ...
 
     @abstractmethod
@@ -89,6 +93,7 @@ class Provider(ABC):
         body_text: str,
         reply_all: bool = False,
         include_original: bool = True,
+        attachments: list[AttachmentData] | None = None,
     ) -> SavedDraft:
         """Arma la respuesta y la guarda en borradores, sin enviarla."""
 
@@ -99,6 +104,8 @@ class Provider(ABC):
         message_id: str,
         recipients: list[Recipient],
         body_text: str,
+        include_attachments: bool = False,
+        attachments: list[AttachmentData] | None = None,
     ) -> SendResult: ...
 
     @abstractmethod

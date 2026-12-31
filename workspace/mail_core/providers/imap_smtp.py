@@ -19,6 +19,7 @@ from email.message import EmailMessage
 from email.utils import formataddr, formatdate, getaddresses, make_msgid
 from email import message_from_bytes
 from email.header import decode_header
+from dataclasses import replace
 from datetime import datetime
 from hashlib import md5
 
@@ -42,7 +43,7 @@ from mail_core.errors import (
     SendError,
 )
 from mail_core.providers.auth_headers import is_auto_submitted, parse_authentication
-from mail_core.providers.base import Provider
+from mail_core.providers.base import AttachmentData, Provider
 from mail_core.providers.registry import register
 
 DEFAULT_IMAP_PORT = 993
@@ -227,6 +228,15 @@ def _apply_resent_headers(raw: bytes, from_addr: str, to_addrs: list[str]) -> Em
     return msg
 
 
+def _add_attachments(msg: EmailMessage, attachments: list[AttachmentData] | None) -> None:
+    for filename, data, content_type in attachments or []:
+        maintype, _, subtype = (content_type or "").partition("/")
+        if not subtype or maintype in ("message", "multipart"):
+            # RFC 2046 no permite message/* ni multipart/* en base64.
+            maintype, subtype = "application", "octet-stream"
+        msg.add_attachment(data, maintype=maintype, subtype=subtype, filename=filename)
+
+
 @register("imap_smtp")
 class ImapSmtpProvider(Provider):
     """Proveedor que combina IMAP para lectura y SMTP para envío."""
@@ -275,6 +285,40 @@ class ImapSmtpProvider(Provider):
         return md5(_b(str(raw))).hexdigest()
 
     @classmethod
+    def _attachments_of(cls, msg: EmailMessage) -> list[Attachment]:
+        """Adjuntos del mensaje, con su contenido.
+
+        El id sale del nombre; si se repite (varios ``image.png``), desde el
+        segundo se le suma el orden para que cada uno se pueda bajar.
+        """
+        attachments: list[Attachment] = []
+        seen: dict[str, int] = {}
+        for part in msg.walk():
+            if part.get_content_maintype() == "multipart":
+                continue
+            filename = part.get_filename()
+            if filename is None and part.get_content_disposition() != "attachment":
+                continue
+            if part.get_content_type() == "message/rfc822":
+                data = b"".join(inner.as_bytes() for inner in part.get_payload())
+            else:
+                data = part.get_payload(decode=True) or b""
+            attachment_id = cls._attachment_id(part)
+            seen[attachment_id] = seen.get(attachment_id, 0) + 1
+            if seen[attachment_id] > 1:
+                attachment_id = md5(_b(f"{attachment_id}#{seen[attachment_id]}")).hexdigest()
+            attachments.append(
+                Attachment(
+                    attachment_id=attachment_id,
+                    filename=_decode_mime(filename) or "attachment",
+                    content_type=part.get_content_type(),
+                    size=len(data),
+                    data=data,
+                )
+            )
+        return attachments
+
+    @classmethod
     def _parse_message(
         cls,
         raw: bytes,
@@ -285,7 +329,7 @@ class ImapSmtpProvider(Provider):
     ) -> Message:
         msg = message_from_bytes(raw, policy=policy.default)
 
-        attachments: list[Attachment] = []
+        attachments = [replace(a, data=None) for a in cls._attachments_of(msg)]
         body_text: str | None = None
         body_html: str | None = None
 
@@ -295,15 +339,7 @@ class ImapSmtpProvider(Provider):
             filename = part.get_filename()
             disposition = part.get_content_disposition() or ""
             if filename is not None or disposition == "attachment":
-                data = part.get_payload(decode=True) or b""
-                attachments.append(
-                    Attachment(
-                        attachment_id=cls._attachment_id(part),
-                        filename=_decode_mime(filename) or "attachment",
-                        content_type=part.get_content_type(),
-                        size=len(data),
-                    )
-                )
+                continue
             elif part.get_content_type() == "text/plain" and body_text is None:
                 body_text = _decode_mime(part.get_content())
             elif part.get_content_type() == "text/html" and body_html is None:
@@ -607,10 +643,7 @@ class ImapSmtpProvider(Provider):
         if not draft.body_text and not draft.body_html:
             msg.set_content("")
 
-        for filename, data, content_type in draft.attachments:
-            maintype, subtype = (content_type or "application/octet-stream").split("/", 1)
-            msg.add_attachment(data, maintype=maintype, subtype=subtype, filename=filename)
-
+        _add_attachments(msg, draft.attachments)
         return msg
 
     def _send(self, msg: EmailMessage, *, to_addrs: list[str] | None = None) -> None:
@@ -695,6 +728,7 @@ class ImapSmtpProvider(Provider):
         body_text: str,
         reply_all: bool,
         include_original: bool,
+        attachments: list[AttachmentData] | None = None,
     ) -> EmailMessage:
         original = self.get_message(folder_id, message_id)
         if original.sender is None:
@@ -736,6 +770,7 @@ class ImapSmtpProvider(Provider):
         if include_original and original.body_text:
             text += f"\n\nOn {original.date}, {original.sender.email} wrote:\n{original.body_text}"
         msg.set_content(text)
+        _add_attachments(msg, attachments)
         return msg
 
     def reply(
@@ -745,8 +780,11 @@ class ImapSmtpProvider(Provider):
         body_text: str,
         reply_all: bool = False,
         include_original: bool = True,
+        attachments: list[AttachmentData] | None = None,
     ) -> SendResult:
-        msg = self._build_reply(folder_id, message_id, body_text, reply_all, include_original)
+        msg = self._build_reply(
+            folder_id, message_id, body_text, reply_all, include_original, attachments
+        )
         return self._send_and_store(msg)
 
     def save_reply_draft(
@@ -756,8 +794,11 @@ class ImapSmtpProvider(Provider):
         body_text: str,
         reply_all: bool = False,
         include_original: bool = True,
+        attachments: list[AttachmentData] | None = None,
     ) -> SavedDraft:
-        msg = self._build_reply(folder_id, message_id, body_text, reply_all, include_original)
+        msg = self._build_reply(
+            folder_id, message_id, body_text, reply_all, include_original, attachments
+        )
         return self._save_to_drafts(msg)
 
     def forward(
@@ -766,8 +807,11 @@ class ImapSmtpProvider(Provider):
         message_id: str,
         recipients: list[Recipient],
         body_text: str,
+        include_attachments: bool = False,
+        attachments: list[AttachmentData] | None = None,
     ) -> SendResult:
-        original = self.get_message(folder_id, message_id)
+        raw, _ = self._with_imap(lambda imap: self._fetch_one(imap, folder_id, message_id))
+        original = self._parse_message(raw, folder_id, message_id)
 
         msg = EmailMessage()
         msg["From"] = _option_str(self._config, "username")
@@ -781,6 +825,10 @@ class ImapSmtpProvider(Provider):
         if original.body_text:
             text += f"\n\n---------- Mensaje original ----------\n{original.body_text}"
         msg.set_content(text)
+        if include_attachments:
+            originals = self._attachments_of(message_from_bytes(raw, policy=policy.default))
+            _add_attachments(msg, [(a.filename, a.data or b"", a.content_type) for a in originals])
+        _add_attachments(msg, attachments)
         return self._send_and_store(msg)
 
     def forward_raw(
@@ -825,33 +873,8 @@ class ImapSmtpProvider(Provider):
     def download_attachment(
         self, folder_id: str, message_id: str, attachment_id: str
     ) -> Attachment:
-        message = self.get_message(folder_id, message_id)
-        for attachment in message.attachments:
+        raw, _ = self._with_imap(lambda imap: self._fetch_one(imap, folder_id, message_id))
+        for attachment in self._attachments_of(message_from_bytes(raw, policy=policy.default)):
             if attachment.attachment_id == attachment_id:
-                return self._download_attachment(folder_id, message_id, attachment)
+                return attachment
         raise MessageNotFoundError("No se encontró el adjunto solicitado.")
-
-    def _download_attachment(
-        self, folder_id: str, message_id: str, attachment: Attachment
-    ) -> Attachment:
-        def _run(imap: imaplib.IMAP4) -> Attachment:
-            raw = self._fetch_one(imap, folder_id, message_id)[0]
-            msg = message_from_bytes(raw, policy=policy.default)
-            for part in msg.walk():
-                if part.get_content_maintype() == "multipart":
-                    continue
-                filename = part.get_filename()
-                if filename is None:
-                    continue
-                payload = part.get_payload(decode=True) or b""
-                if self._attachment_id(part) == attachment.attachment_id:
-                    return Attachment(
-                        attachment_id=attachment.attachment_id,
-                        filename=attachment.filename,
-                        content_type=part.get_content_type(),
-                        size=len(payload),
-                        data=payload,
-                    )
-            raise MessageNotFoundError("No se encontró el adjunto solicitado.")
-
-        return self._with_imap(_run)

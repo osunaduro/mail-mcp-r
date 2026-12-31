@@ -25,6 +25,7 @@ EXPECTED_TOOLS = {
     "save_reply_draft",
     "list_attachments",
     "download_attachment",
+    "save_attachment",
 }
 
 
