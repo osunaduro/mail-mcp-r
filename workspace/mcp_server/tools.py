@@ -156,7 +156,7 @@ def register_tools(mcp: FastMCP, *, scope_guard: Callable[[str], Callable] | Non
     @mcp.tool
     @scoped(READ_SCOPE)
     def search_messages(alias: str, folder_id: str, query: str, limit: int = 50) -> dict[str, Any]:
-        """Busca mensajes por asunto en una carpeta."""
+        """Busca mensajes por asunto en una carpeta, del más nuevo al más viejo."""
         try:
             return _ok(_get_service().search_messages(alias, folder_id, query, limit))
         except MailCoreError as exc:

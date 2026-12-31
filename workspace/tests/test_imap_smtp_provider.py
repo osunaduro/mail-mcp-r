@@ -19,7 +19,7 @@ import pytest
 
 from mail_core.config.config import AccountConfig
 from mail_core.domain import Draft, Recipient
-from mail_core.errors import FolderNotFoundError, MessageNotFoundError
+from mail_core.errors import ConnectionError, FolderNotFoundError, MessageNotFoundError
 from mail_core.providers import imap_smtp
 
 
@@ -63,6 +63,9 @@ class FakeIMAP4:
         self.flags: dict[tuple[str, int], set[str]] = {}
         self.readonly = False
         self.flags_after_literal = False
+        self.literal: bytes | None = None
+        self.searches: list[tuple[tuple, bytes | None]] = []
+        self.search_result = "OK"
 
     def logout(self):
         return "BYE", [b"logout"]
@@ -145,7 +148,11 @@ class FakeIMAP4:
             return "OK", [None]
         return "OK", chunks
 
-    def _search(self, _charset, *_criteria):
+    def _search(self, *criteria):
+        self.searches.append((criteria, self.literal))
+        self.literal = None
+        if self.search_result != "OK":
+            return self.search_result, [b"[BADCHARSET] no soportado"]
         # El provider solo reenvía el criterio de búsqueda al servidor real;
         # acá no hay servidor, así que devolvemos todos los UIDs de la
         # carpeta seleccionada y dejamos el filtrado fuera de este doble.
@@ -261,6 +268,55 @@ def test_list_messages_ordena_del_mas_nuevo_al_mas_viejo(provider, fake_imap):
     messages = provider.list_messages("INBOX", limit=50, offset=0)
 
     assert [m.subject for m in messages] == ["Tercero", "Segundo", "Primero"]
+
+
+def test_search_messages_entrecomilla_varias_palabras(provider, fake_imap):
+    fake_imap.folders["INBOX"][1] = _build_raw_message("Orden de pago")
+
+    messages = provider.search_messages("INBOX", "Orden de pago")
+
+    assert [m.subject for m in messages] == ["Orden de pago"]
+    assert fake_imap.searches == [((None, "SUBJECT", b'"Orden de pago"'), None)]
+
+
+@pytest.mark.parametrize(
+    ("query", "enviado"),
+    [
+        ("factura", b'"factura"'),
+        ('dice "hola"', b'"dice \\"hola\\""'),
+        ("a\\b", b'"a\\\\b"'),
+        ("uno\r\nA1 DELETE INBOX", b'"uno A1 DELETE INBOX"'),
+    ],
+)
+def test_search_messages_escapa_el_texto(provider, fake_imap, query, enviado):
+    provider.search_messages("INBOX", query)
+
+    assert fake_imap.searches == [((None, "SUBJECT", enviado), None)]
+
+
+def test_search_messages_con_acentos_va_como_literal_utf8(provider, fake_imap):
+    provider.search_messages("INBOX", "investigación de")
+
+    assert fake_imap.searches == [
+        (("CHARSET", "UTF-8", "SUBJECT"), "investigación de".encode("utf-8"))
+    ]
+
+
+def test_search_messages_con_limite_trae_los_mas_nuevos_primero(provider, fake_imap):
+    for uid, subject in enumerate(["Primero", "Segundo", "Tercero"], start=1):
+        fake_imap.folders["INBOX"][uid] = _build_raw_message(subject)
+
+    messages = provider.search_messages("INBOX", "o", limit=2)
+
+    assert [m.subject for m in messages] == ["Tercero", "Segundo"]
+    assert provider.search_messages("INBOX", "o", limit=0) == []
+
+
+def test_search_messages_rechazada_no_se_confunde_con_sin_resultados(provider, fake_imap):
+    fake_imap.search_result = "NO"
+
+    with pytest.raises(ConnectionError):
+        provider.search_messages("INBOX", "año")
 
 
 def test_move_message_pasa_el_mensaje_a_la_carpeta_destino(provider, fake_imap):
