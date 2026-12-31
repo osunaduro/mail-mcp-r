@@ -23,3 +23,5 @@ accounts:
       # Guardar copia en Enviados después de cada envío. Por defecto true,
       # salvo Gmail y Office 365/Outlook, que ya la guardan solos.
       # save_sent: true
+      # Para informar SPF/DKIM/DMARC en `autenticacion`. Ver docs/6.
+      # authserv_id: "mx.example.com"

@@ -17,6 +17,7 @@ MailService            ← API pública de la biblioteca (mail_core)
 
 ```
 Aplicación → Servidor MCP → MailService → Provider → Servidor de correo
+Automatización → API REST (/api/v1) → MailService → Provider → Servidor de correo
 ```
 
 ## Reglas que no se negocian
@@ -37,6 +38,9 @@ Aplicación → Servidor MCP → MailService → Provider → Servidor de correo
 | Entidades de dominio | `mail_core/domain/` |
 | Errores funcionales | `mail_core/errors.py` |
 | Capa de exposición | `mcp_server/` (FastMCP) |
+| Herramientas MCP | `mcp_server/tools.py` |
+| API REST | `mcp_server/rest_api.py` |
+| Intercambio de archivos | `mcp_server/bandeja.py` |
 
 ## Flujo de una operación
 

@@ -29,8 +29,9 @@ El núcleo (`mail_core`) es una **biblioteca Python pura**, sin ninguna dependen
 Notas sobre algunas herramientas menos obvias:
 
 - **Encabezados para automatizaciones:** cada mensaje trae `internet_message_id`, `references`, `in_reply_to`, `auto_submitted` (`Auto-Submitted` distinto de `no`, `Precedence: bulk|junk|list|auto_reply`, `X-Autoreply`/`X-Autorespond`) y `autenticacion` (`{spf, dkim, dmarc}` con `pass|fail|softfail|neutral|none|null`). `autenticacion` se lee solo del primer `Authentication-Results` cuyo authserv-id coincide con `options.authserv_id` de la cuenta (admite `*`, que no cruza puntos); sin esa opción es `null`. Para verificar al remitente usar `dmarc`: un `dkim`/`spf` en `pass` puede ser de un dominio distinto al del `From`. Los envíos devuelven en `internet_message_id` el `Message-ID` con el que salieron.
-- **Leer no marca como leído:** listar, buscar, ver un mensaje o bajar un adjunto abren la carpeta en solo lectura y no cambian flags; `read` y `flagged` reflejan `\\Seen` y `\\Flagged`. Para marcar a mano está `mark_read`.
+- **Leer no marca como leído:** listar, buscar, ver un mensaje o bajar un adjunto abren la carpeta en solo lectura y no cambian flags; `read` y `flagged` reflejan `\Seen` y `\Flagged`. Para marcar a mano está `mark_read`.
 - `list_messages` no trae el cuerpo del mensaje (para no traer contenido pesado en listados); usar `get_message` para leerlo completo.
+- **Búsqueda:** `search_messages` busca solo en el asunto y dentro de una carpeta; acepta varias palabras (se buscan como una frase seguida), comillas y acentos; devuelve del más nuevo al más viejo, hasta `limit` (50 por defecto); con `query` vacío trae los últimos mensajes. Si el servidor de correo rechaza la búsqueda devuelve `ConnectionError` (502 en la API REST), no una lista vacía.
 - **Archivos por la bandeja de entrada:** `MAIL_BANDEJA_DIR` es la única carpeta de archivos que ve el servidor (`bandeja-de-entrada/`, compartida con los otros conectores). Así los archivos no pasan en base64 por el chat:
   - *Bajar:* `save_attachment` guarda el adjunto ahí y devuelve su `ruta`. No pisa archivos (`x.pdf` → `x (2).pdf`).
   - *Adjuntar:* `attachments: [{"ruta": "bandeja-de-entrada/x.pdf"}]` en `send_message`, `reply_message`, `forward_message`, `save_draft` y `save_reply_draft`. Hasta 18 MB por mensaje. El archivo queda en la bandeja después de enviarlo.
@@ -136,6 +137,22 @@ Registro en Claude Desktop (`~/.config/Claude/claude_desktop_config.json`):
 
 El proceso local lee `home/config/accounts.yaml` del proyecto por defecto (o la ruta que indique `MAIL_MCP_CONFIG`, si se define). Como el transporte local es confiable, no exige autenticación HTTP.
 
+Para usar `save_attachment` y adjuntar por `ruta` en modo local hay que definir la variable `MAIL_BANDEJA_DIR` con la ruta de una carpeta existente; sin ella esas dos funciones dan error y el resto anda igual. En Claude Desktop se agrega con la clave `env`:
+
+```json
+{
+  "mcpServers": {
+    "mail-mcp": {
+      "command": "python3",
+      "args": ["/ruta/al/proyecto/workspace/mcp_server/stdio.py"],
+      "env": {
+        "MAIL_BANDEJA_DIR": "/ruta/a/bandeja-de-entrada"
+      }
+    }
+  }
+}
+```
+
 ## Inicio rápido con Docker (modo remoto)
 
 Ver [infrastructure/README.md](infrastructure/README.md) para el detalle completo. El servidor queda accesible desde fuera de esta máquina, detrás de tu propio proxy inverso o túnel (Nginx, Cloudflare Tunnel…). Requiere una red Docker externa (`meka-network`) y `MEKA_AUTH_MODE=api-key` u `oidc`.
@@ -202,13 +219,15 @@ accounts:
 
 El único `provider` implementado hoy es `imap_smtp`. Si la cuenta tiene 2FA activado, `password` debe ser una contraseña de aplicación.
 
+Las opciones opcionales por cuenta (`authserv_id`, `drafts_folder`, `sent_folder`, `save_sent`) están documentadas en [docs/6](docs/6.%20Archivo%20de%20Configuración.md). El archivo se lee una sola vez: después de cambiarlo hay que reiniciar el servidor. Los respaldos `accounts.yaml.bak*` llevan contraseñas; git los ignora, borralos cuando no hagan falta.
+
 ## Estructura
 
 ```text
 workspace/
   mail_core/          Biblioteca pura: cuentas, dominio, providers (IMAP/SMTP), errores — sin transporte
-  mcp_server/          tools.py (herramientas MCP), rest_api.py (API REST), service.py/auth.py (compartido),
-                        stdio.py (STDIO), http.py (HTTP/OAuth), app.py (combina MCP+REST), config.py
+  mcp_server/          tools.py (herramientas MCP), rest_api.py (API REST), bandeja.py (archivos de la bandeja de entrada),
+                        service.py/auth.py (compartido), stdio.py (STDIO), http.py (HTTP/OAuth), app.py (combina MCP+REST), config.py
 infrastructure/
   remote/              Docker Compose para exponer el servidor a internet (detrás de tu propio proxy/túnel)
 home/
@@ -232,6 +251,12 @@ Instalar las dependencias de test y ejecutar la suite:
 cd workspace
 python3 -m pip install -e '.[test]'
 python3 -m pytest -q
+```
+
+También se puede correr en Docker sin instalar nada en el host, con este comando desde la raíz del proyecto:
+
+```bash
+docker run --rm -v "$PWD/workspace:/src:ro" python:3.12-slim sh -c 'cp -r /src /w && cd /w && pip install -q ".[test]" && python -m pytest -q'
 ```
 
 ## Contacto

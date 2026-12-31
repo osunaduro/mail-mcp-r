@@ -3,8 +3,8 @@
 Este paquete contiene los adaptadores de transporte para el dominio de correo.
 Cada adaptador MCP crea una aplicación FastMCP que expone las mismas 23
 herramientas, definidas una sola vez en `tools.py`. En paralelo, `rest_api.py`
-expone las mismas 22 operaciones como una API REST plana (`/api/v1/...`) para
-consumidores que no hablan MCP.
+expone las mismas 22 operaciones (22 y no 23 porque `save_attachment` es solo MCP)
+como una API REST plana (`/api/v1/...`) para consumidores que no hablan MCP.
 
 ## Contenido
 

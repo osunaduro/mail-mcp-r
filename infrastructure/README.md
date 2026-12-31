@@ -78,6 +78,28 @@ docker compose down
 
 Para rotar la clave en modo `api-key`: generá un nuevo token, actualizá `MEKA_API_KEY` en `.env`, y volvé a `docker compose up -d`.
 
+### Actualizar a una versión nueva
+
+Desde `infrastructure/remote`, respaldar la imagen en uso, construir y levantar, y mirar los logs:
+
+```bash
+docker tag mail-mcp-mail-mcp:latest mail-mcp-mail-mcp:respaldo-AAAAMMDD
+docker compose build
+docker compose up -d --no-build
+docker compose logs --tail 20 mail-mcp
+```
+
+El código va copiado dentro de la imagen: cambiar archivos en el host no afecta al servicio hasta reconstruir. Para volver atrás:
+
+```bash
+docker tag mail-mcp-mail-mcp:respaldo-AAAAMMDD mail-mcp-mail-mcp:latest
+docker compose up -d --no-build
+```
+
+### Cambiar las cuentas
+
+Después de editar `accounts.yaml`, ejecutar `docker compose restart mail-mcp`, porque se lee una sola vez.
+
 ## Contrato para el proxy/túnel
 
 La imagen corre Uvicorn con `--proxy-headers --forwarded-allow-ips "*"`, así que confía en los headers `X-Forwarded-*` que le lleguen. El proxy/túnel necesita:
@@ -101,3 +123,5 @@ La imagen corre Uvicorn con `--proxy-headers --forwarded-allow-ips "*"`, así qu
 | Redirect con esquema `http://` incorrecto | El proxy/túnel no está seteando `X-Forwarded-Proto`; ver el contrato más arriba. |
 | "No se pudo escribir en la bandeja" | `MEKA_UID`/`MEKA_GID` tienen que ser los del dueño de `MAIL_BANDEJA_HOST_DIR`. |
 | Falla la lectura de `accounts.yaml` | Verificar `MAIL_MCP_CONFIG_PATH` en `.env` y permisos de lectura del archivo en el host. |
+| Falta configurar `MAIL_BANDEJA_DIR` o montar la carpeta | `MAIL_BANDEJA_HOST_DIR` en `.env` y que la carpeta exista en el host. |
+| Cambios en `accounts.yaml` que no se ven | Reiniciar con `docker compose restart mail-mcp`. |
